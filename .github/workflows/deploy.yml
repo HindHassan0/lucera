@@ -29,15 +29,22 @@ jobs:
             echo "unpacking $z"
             unzip -o -q "$z" -d site
           done
-      - name: Overlay the changed files from payload.txt
+      - name: Overlay the changed files
         run: |
-          mkdir -p site/app/js
+          mkdir -p site/app/js site/assets
           awk '/^=== FILE: /{f=substr($0,11); sub(/ ===$/,"",f); next} f!=""{print > ("site/" f)}' payload.txt
+          if [ -f wb.b64 ]; then base64 -d wb.b64 > site/assets/LUCERA-store-workbook.xlsx; fi
           echo "--- overlaid files:"
-          ls -l site/index.html site/app/styles.css site/app/js/app.js site/app/js/ui.js
-          echo "--- store switcher markers in the built site:"
-          grep -c 'store-menu' site/index.html || true
-          grep -c 'toggle-stores' site/app/js/app.js || true
+          ls -l site/index.html site/app/js/engine.js site/app/js/import.js site/app/js/ui.js site/assets/LUCERA-store-workbook.xlsx
+          echo "--- checks (expect 1 1 1 1):"
+          grep -c 'sku-level' site/app/js/engine.js || true
+          grep -c 'periodEndSource' site/app/js/engine.js || true
+          grep -c 'reserved: m.reserved' site/app/js/import.js || true
+          grep -c 'يحتاج توريد' site/app/js/ui.js || true
+          echo "--- workbook (expect 47886 and PK):"
+          stat -c%s site/assets/LUCERA-store-workbook.xlsx
+          head -c 2 site/assets/LUCERA-store-workbook.xlsx
+          echo
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
