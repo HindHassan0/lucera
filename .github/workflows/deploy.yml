@@ -32,7 +32,7 @@ jobs:
       - name: Overlay the changed files from payload.txt
         run: |
           mkdir -p site/app/js
-          awk '/^=== FILE: /{f=substr($0,12); sub(/ ===$/,"",f); next} f!=""{print > ("site/" f)}' payload.txt
+          awk '/^=== FILE: /{f=substr($0,11); sub(/ ===$/,"",f); next} f!=""{print > ("site/" f)}' payload.txt
           echo "--- overlaid files:"
           ls -l site/index.html site/app/styles.css site/app/js/app.js site/app/js/ui.js
           echo "--- store switcher markers in the built site:"
