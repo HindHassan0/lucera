@@ -572,12 +572,12 @@
     };
   }
 
-  /* بطاقة واحدة لكل قاعدة على اللوحة، بالترتيب 1 ثم 3 ثم 2 */
+  /* بطاقة واحدة لكل قاعدة على اللوحة، بنفس ترتيب صفحة التوصيات: 1 ثم 2 ثم 3 */
   function pickDashboard(recs) {
     var out = [];
     if (recs.rule1.length) out.push(recs.rule1[0].rec);
-    if (recs.rule3.length) out.push(recs.rule3[0].rec);
     if (recs.rule2.length) out.push(recs.rule2[0].rec);
+    if (recs.rule3.length) out.push(recs.rule3[0].rec);
     return out;
   }
 
@@ -1718,4 +1718,700 @@
     recItem: recItem,
     chip: chip
   };
+})(typeof window !== 'undefined' ? window : globalThis);
+=== FILE: app/js/app.js ===
+/* LUCERA · app.js — الحالة والتوجيه وأحداث الواجهة */
+(function (global) {
+  'use strict';
+  var NS = (global.LUCERA = global.LUCERA || {});
+  var U = NS.U, UI = NS.UI, Engine = NS.Engine, Imp = NS.Import;
+  var I = U.icon, esc = U.esc;
+
+  var K_SETTINGS = 'lucera.settings.v1';
+  var K_STORES = 'lucera.stores.v1';
+  var K_DATA_OLD = 'lucera.dataset.v1';
+  var K_COSTS_OLD = 'lucera.costs.v1';
+
+  function kData(id) { return 'lucera.dataset.v1:' + id; }
+  function kCosts(id) { return 'lucera.costs.v1:' + id; }
+
+  var state = {
+    mode: 'demo',
+    fileName: null,
+    dataset: null,
+    columns: null,
+    settings: null,
+    costs: {},
+    lastImport: null,
+    stores: [],
+    activeId: null,
+    menuOpen: false
+  };
+  var report = null;
+
+  /* ---------- المتاجر ---------- */
+  function storeNameFromFile(fileName) {
+    var n = String(fileName || '').replace(/\.[a-z0-9]+$/i, '').replace(/^\d+-/, '').trim();
+    return n || 'متجري';
+  }
+
+  function saveIndex() {
+    U.storeSet(K_STORES, { active: state.activeId, list: state.stores });
+  }
+
+  function findStore(id) {
+    for (var i = 0; i < state.stores.length; i++) if (state.stores[i].id === id) return state.stores[i];
+    return null;
+  }
+
+  function loadStore(id) {
+    var s = findStore(id);
+    if (!s) return false;
+    var saved = U.storeGet(kData(id), null);
+    if (!saved || !saved.lines || !saved.lines.length) return false;
+    state.activeId = id;
+    state.mode = 'file';
+    state.fileName = s.name;
+    state.dataset = { lines: saved.lines, columns: saved.columns || {} };
+    state.columns = saved.columns || {};
+    state.lastImport = saved.lastImport || null;
+    state.costs = U.storeGet(kCosts(id), {}) || {};
+    return true;
+  }
+
+  /* ---------- تحميل الحالة ---------- */
+  function loadState() {
+    state.settings = Object.assign({}, Engine.DEFAULTS, U.storeGet(K_SETTINGS, {}) || {});
+    var idx = U.storeGet(K_STORES, null);
+    if (idx && idx.list && idx.list.length) {
+      state.stores = idx.list;
+      var want = (idx.active && findStore(idx.active)) ? idx.active : state.stores[0].id;
+      if (!loadStore(want)) useDemo();
+      return;
+    }
+    /* ترقية من الإصدار السابق: ملف واحد بلا قائمة متاجر */
+    var oldData = U.storeGet(K_DATA_OLD, null);
+    if (oldData && oldData.lines && oldData.lines.length) {
+      var id = 's1';
+      var name = storeNameFromFile(oldData.fileName);
+      state.stores = [{ id: id, name: name, importedAt: (oldData.lastImport && oldData.lastImport.at) || new Date().toISOString(), rows: oldData.lines.length, products: countProducts(oldData.lines) }];
+      U.storeSet(kData(id), oldData);
+      var oldCosts = U.storeGet(K_COSTS_OLD, {});
+      if (oldCosts) U.storeSet(kCosts(id), oldCosts);
+      U.storeDel(K_DATA_OLD);
+      U.storeDel(K_COSTS_OLD);
+      state.activeId = id;
+      saveIndex();
+      if (!loadStore(id)) useDemo();
+      return;
+    }
+    useDemo();
+  }
+
+  function useDemo() {
+    var demo = global.LUCERA_DEMO;
+    state.mode = 'demo';
+    state.activeId = null;
+    state.costs = {};
+    state.fileName = null;
+    state.dataset = { lines: demo.lines.map(function (l) { return Object.assign({}, l); }), columns: demo.columns };
+    state.columns = demo.columns;
+  }
+
+  function applyCosts() {
+    var costs = state.costs || {};
+    var lines = state.dataset.lines;
+    var out = new Array(lines.length);
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i];
+      var c = costs[l.product];
+      if (c != null && isFinite(c)) { var copy = Object.assign({}, l); copy.cost = c; out[i] = copy; }
+      else out[i] = l;
+    }
+    return out;
+  }
+
+  function recompute() {
+    report = Engine.run({ lines: applyCosts(), columns: state.columns || {} }, state.settings);
+    report.meta.mode = state.mode;
+    report.meta.fileName = state.fileName;
+    report.meta.lastImport = state.lastImport;
+  }
+
+  function persistData() {
+    if (state.mode !== 'file' || !state.activeId) return;
+    var ok = U.storeSet(kData(state.activeId), {
+      lines: state.dataset.lines,
+      columns: state.columns,
+      fileName: state.fileName,
+      lastImport: state.lastImport
+    });
+    var s = findStore(state.activeId);
+    if (s) {
+      s.rows = state.dataset.lines.length;
+      s.products = countProducts(state.dataset.lines);
+      if (state.lastImport && state.lastImport.at) s.importedAt = state.lastImport.at;
+      saveIndex();
+    }
+    if (!ok) U.toast('الملف كبير على التخزين المحلي — البيانات محفوظة لهذه الجلسة فقط.');
+  }
+
+  function setActiveStore(id) {
+    state.menuOpen = false;
+    if (id === 'demo') {
+      useDemo();
+      saveIndex();
+      recompute();
+      render();
+      U.toast('عدت إلى البيانات التجريبية.');
+      return;
+    }
+    if (!loadStore(id)) { U.toast('لم أجد بيانات هذا المتجر.'); renderStoreUI(); return; }
+    saveIndex();
+    recompute();
+    render();
+    U.toast('تم فتح متجر «' + state.fileName + '».');
+  }
+
+  function deleteStore(id) {
+    var s = findStore(id);
+    if (!s) return;
+    U.storeDel(kData(id));
+    U.storeDel(kCosts(id));
+    state.stores = state.stores.filter(function (x) { return x.id !== id; });
+    if (state.activeId === id) {
+      state.activeId = null;
+      if (state.stores.length && loadStore(state.stores[0].id)) { /* فتح أول متجر متبقٍ */ }
+      else useDemo();
+      saveIndex();
+      recompute();
+    } else {
+      saveIndex();
+    }
+    render();
+    U.toast('تم حذف متجر «' + s.name + '».');
+  }
+
+  /* ---------- الشريط التجريبي / البيانات ---------- */
+  function storeLabel() {
+    if (state.mode === 'demo') return 'بيانات تجريبية';
+    var s = findStore(state.activeId);
+    return (s && s.name) || state.fileName || 'ملفي';
+  }
+
+  function renderStoreUI() {
+    var name = storeLabel();
+    var letter = String(name).trim().charAt(0) || 'ن';
+    var pillName = document.getElementById('store-pill-name');
+    if (pillName) pillName.textContent = name;
+    var pillAv = document.getElementById('store-pill-av');
+    if (pillAv) pillAv.textContent = letter;
+    var cardName = document.getElementById('store-card-name');
+    if (cardName) cardName.textContent = name;
+    var cardAv = document.getElementById('store-avatar');
+    if (cardAv) cardAv.textContent = letter;
+    var pill = document.getElementById('store-pill');
+    if (pill) pill.setAttribute('aria-expanded', state.menuOpen ? 'true' : 'false');
+    var menu = document.getElementById('store-menu');
+    if (!menu) return;
+    if (!state.menuOpen) { menu.hidden = true; menu.innerHTML = ''; return; }
+    var items = state.stores.map(function (s) {
+      var on = s.id === state.activeId;
+      var meta = U.fmtInt(s.rows || 0) + ' سطرًا' + (s.products ? ' · ' + U.fmtInt(s.products) + ' منتجًا' : '');
+      return '<button class="store-menu-item' + (on ? ' is-active' : '') + '" role="menuitem" data-action="switch-store" data-arg="' + esc(s.id) + '">' +
+        '<span class="sm-text"><span class="sm-name">' + esc(s.name) + '</span><span class="sm-meta">' + meta + '</span></span>' +
+        (on ? '<span class="sm-check">' + I('i-check') + '</span>' : '') + '</button>';
+    }).join('');
+    menu.innerHTML = '<div class="store-menu-head">متاجرك</div>' +
+      (items || '<div class="store-menu-empty">لا متجر مستورد بعد.</div>') +
+      '<button class="store-menu-item' + (state.mode === 'demo' ? ' is-active' : '') + '" role="menuitem" data-action="switch-store" data-arg="demo">' +
+      '<span class="sm-text"><span class="sm-name">البيانات التجريبية</span><span class="sm-meta">للعرض فقط — ليست متجرك</span></span>' +
+      (state.mode === 'demo' ? '<span class="sm-check">' + I('i-check') + '</span>' : '') + '</button>' +
+      '<button class="store-menu-item is-add" role="menuitem" data-route="import"><span class="sm-text"><span class="sm-name">+ إضافة متجر</span><span class="sm-meta">استيراد ملف جديد</span></span></button>';
+    menu.hidden = false;
+  }
+
+  function renderBanner() {
+    var b = document.getElementById('banner');
+    if (!b) return;
+    if (state.mode === 'demo') {
+      b.className = 'banner';
+      b.innerHTML = '<span class="pill-demo">' + I('i-info') + ' بيانات تجريبية</span>' +
+        '<span>الأرقام والمنتجات في هذه الشاشة بيانات تجريبية للعرض، ولا تعكس نتائج متجرك الحقيقية.</span>' +
+        '<button class="link-more" data-route="import" style="margin-right:6px">' + I('i-upload') + '<span>استيراد ملفك</span></button>';
+    } else {
+      b.className = 'banner is-data';
+      b.innerHTML = '<span class="pill-demo">' + I('i-check') + ' بيانات متجرك</span>' +
+        '<span>هذه أرقام متجر «' + esc(storeLabel()) + '» — الفترة ' + U.fmtRange(report.meta.periodStart, report.meta.periodEnd) + '.</span>' +
+        '<button class="link-more" data-route="import" style="margin-right:6px">' + I('i-upload') + '<span>تغيير الملف</span></button>';
+    }
+    var sub = document.getElementById('greet-sub');
+    if (sub) {
+      sub.textContent = report && report.meta.periodEnd
+        ? 'إليك ملخص أداء متجرك خلال آخر ' + report.meta.days + ' يومًا (' + U.fmtRange(report.meta.periodStart, report.meta.periodEnd) + ').'
+        : 'إليك ملخص أداء متجرك.';
+    }
+    var dot = document.getElementById('bell-dot');
+    if (dot) {
+      var n = report ? (report.alerts.nearOut.length + report.alerts.dead.length + report.alerts.belowMin.length) : 0;
+      dot.hidden = n === 0;
+    }
+  }
+
+  /* ---------- التوجيه ---------- */
+  function currentRoute() {
+    var h = (location.hash || '').replace(/^#\/?/, '');
+    if (!h) return { name: 'dashboard' };
+    var parts = h.split('/');
+    return { name: parts[0] || 'dashboard', arg: parts[1] ? decodeURIComponent(parts[1]) : null };
+  }
+
+  function go(name, arg) {
+    state.menuOpen = false;
+    location.hash = '#/' + name + (arg ? '/' + encodeURIComponent(arg) : '');
+  }
+
+  /* تأكيد بضغطتين لأي حذف لا رجعة فيه */
+  function confirmTwice(btn, run) {
+    if (!btn) { run(); return; }
+    if (btn.dataset.confirm === '1') { run(); return; }
+    var old = btn.innerHTML;
+    btn.dataset.confirm = '1';
+    btn.classList.add('is-danger');
+    btn.textContent = 'اضغط للتأكيد';
+    setTimeout(function () {
+      if (document.body.contains(btn)) {
+        btn.dataset.confirm = '';
+        btn.innerHTML = old;
+        btn.classList.remove('is-danger');
+      }
+    }, 4000);
+  }
+
+  function setActiveNav(name) {
+    var map = { dashboard: 'dashboard', sales: 'sales', 'detail-sales': 'sales', 'detail-orders': 'sales', 'detail-inventory': 'inventory', inventory: 'inventory', products: 'products', product: 'products', 'detail-categories': 'sales', 'detail-profit': 'dashboard', recommendations: 'recommendations', rec: 'recommendations', alerts: 'dashboard', settings: 'settings', import: 'import', customers: 'customers', reports: 'reports' };
+    var target = map[name] || name;
+    document.querySelectorAll('.nav-item').forEach(function (b) {
+      b.classList.toggle('is-active', b.dataset.route === target);
+    });
+  }
+
+  function render() {
+    var r = currentRoute();
+    var view = document.getElementById('view');
+    var html = '';
+    switch (r.name) {
+      case 'dashboard': html = UI.dashboard(report); break;
+      case 'sales': html = UI.detailSales(report); break;
+      case 'detail-sales': html = UI.detailSales(report); break;
+      case 'detail-orders': html = UI.detailOrders(report); break;
+      case 'detail-inventory': html = UI.detailInventory(report); break;
+      case 'detail-categories': html = UI.detailCategories(report); break;
+      case 'detail-profit': html = UI.detailProfit(report); break;
+      case 'inventory': html = UI.detailInventory(report); break;
+      case 'products': html = UI.productsPage(report); break;
+      case 'product': html = UI.productPage(report, r.arg); break;
+      case 'recommendations': html = UI.recommendationsPage(report); break;
+      case 'rec': html = UI.productPage(report, r.arg); break;
+      case 'alerts': html = UI.alertsPage(report, r.arg); break;
+      case 'settings': html = UI.settingsPage(report); break;
+      case 'import': html = UI.importPage(report.meta, { stores: state.stores, activeId: state.activeId, mode: state.mode }); break;
+      case 'customers': html = UI.customersPage(); break;
+      case 'reports': html = UI.reportsPage(report); break;
+      default: html = UI.dashboard(report);
+    }
+    view.innerHTML = html;
+    setActiveNav(r.name);
+    renderBanner();
+    renderStoreUI();
+
+    /* الرسوم بعد الإدراج */
+    var chartHost = document.getElementById('chart') || document.getElementById('chart-big');
+    if (chartHost) NS.Charts.lineChart(chartHost, report.daily);
+    var dHost = document.getElementById('donut');
+    if (dHost) drawDonut(dHost);
+    var dBig = document.getElementById('donut-big');
+    if (dBig) drawDonut(dBig);
+    window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+  }
+
+  function drawDonut(host) {
+    var segs = report.categories.slice(0, 4).map(function (c, i) {
+      return { name: c.name, value: c.revenue, share: c.share, color: UI.CAT_COLORS[i] };
+    });
+    if (report.categories.length > 4) {
+      var total = report.categories.reduce(function (s, c) { return s + c.revenue; }, 0) || 1;
+      var rest = report.categories.slice(4).reduce(function (s, c) { return s + c.revenue; }, 0);
+      segs.push({ name: 'أخرى', value: rest, share: rest / total, color: UI.CAT_COLORS[3] });
+    }
+    if (!segs.length) { host.innerHTML = ''; return; }
+    NS.Charts.donut(host, segs, 'EGP ' + U.fmtInt(report.kpis.sales), 'إجمالي المبيعات');
+  }
+
+  /* ---------- نوافذ ---------- */
+  function closeModal() {
+    var root = document.getElementById('modal-root');
+    if (root) root.innerHTML = '';
+    document.body.style.overflow = '';
+  }
+  function openModal(html) {
+    var root = document.getElementById('modal-root');
+    root.innerHTML = '<div class="modal-back" data-close="1"><div class="modal" role="dialog" aria-modal="true">' + html + '</div></div>';
+    document.body.style.overflow = 'hidden';
+  }
+
+  /* ---------- الاستيراد ---------- */
+  var pending = null;
+
+  function pickFile() {
+    var inp = document.getElementById('file-input');
+    if (inp) inp.click();
+  }
+
+  function onFile(file) {
+    if (!file) return;
+    U.toast('جاري قراءة الملف…');
+    Imp.parseFile(file).then(function (parsed) {
+      if (parsed && parsed.kind === 'workbook') {
+        applyDataset(parsed.dataset, file.name, 'تم التعرف على مصنف متجرك — استيراد مباشر.');
+        return;
+      }
+      if (!parsed.rows.length) { U.toast('الملف لا يحتوي صفوفًا.'); return; }
+      var map = Imp.detect(parsed.header);
+      var canonical = Imp.isCanonical(parsed.header);
+      var savedMap = Imp.loadMapping(parsed.header);
+      if (canonical) {
+        applyImport(parsed, map, file.name, 'تم التعرف على قالب لوسيرا — تم الاستيراد مباشرة.');
+      } else if (savedMap) {
+        applyImport(parsed, savedMap, file.name, 'تم التعرف على أعمدتك من الاستيراد السابق.');
+      } else {
+        openMapping(parsed, map, file.name);
+      }
+    }).catch(function (e) {
+      U.toast(e && e.message ? e.message : 'تعذّر قراءة الملف.');
+    });
+  }
+
+  function openMapping(parsed, map, fileName) {
+    pending = { parsed: parsed, fileName: fileName };
+    var opts = parsed.header.map(function (h, i) {
+      return '<option value="' + i + '">' + esc(h || ('عمود ' + (i + 1))) + '</option>';
+    }).join('');
+    var rows = Imp.FIELDS.map(function (f) {
+      var sel = map[f.key] != null ? map[f.key] : -1;
+      return '<div class="map-row"><div class="lbl">' + esc(f.label) +
+        (f.required ? ' <span class="req">مطلوب</span>' : ' <span class="opt">اختياري</span>') +
+        '<div class="hint">' + esc(f.hint) + '</div></div>' +
+        '<select class="input" data-field="' + f.key + '"><option value="-1">— بدون —</option>' + opts + '</select></div>';
+    }).join('');
+    var preview = '<div class="tbl-wrap" style="max-height:170px;overflow:auto;border:1px solid var(--line);border-radius:10px">' +
+      '<table class="tbl"><thead><tr>' + parsed.header.slice(0, 6).map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      parsed.rows.slice(0, 4).map(function (r) {
+        return '<tr>' + r.slice(0, 6).map(function (c) { return '<td>' + esc(c == null ? '' : c) + '</td>'; }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+    openModal(
+      '<div class="modal-head"><div><h3>مطابقة الأعمدة</h3>' +
+      '<div class="sub">' + esc(fileName) + ' · ' + parsed.rows.length + ' سطرًا · ' + parsed.header.length + ' عمودًا</div></div>' +
+      '<button class="x-btn" data-close="1">' + I('i-x') + '</button></div>' +
+      '<div class="modal-body">' +
+      '<div class="notice">' + I('i-info') + '<div>طابقنا ما استطعنا تلقائيًا. راجع المطلوب فقط، وسنتذكر المطابقة في المرة القادمة.</div></div>' +
+      preview + '<div style="margin-top:12px">' + rows + '</div></div>' +
+      '<div class="modal-foot"><span class="small muted">الملف يُقرأ داخل متصفحك فقط.</span>' +
+      '<div class="btn-row"><button class="btn" data-close="1">إلغاء</button>' +
+      '<button class="btn primary" data-action="confirm-map">استيراد</button></div></div>'
+    );
+    /* ضبط القيم الحالية */
+    Object.keys(map).forEach(function (k) {
+      var sel = document.querySelector('[data-field="' + k + '"]');
+      if (sel) sel.value = String(map[k]);
+    });
+  }
+
+  function confirmMapping() {
+    if (!pending) return;
+    var map = {};
+    document.querySelectorAll('[data-field]').forEach(function (sel) {
+      var v = parseInt(sel.value, 10);
+      if (v >= 0) map[sel.dataset.field] = v;
+    });
+    var missing = Imp.FIELDS.filter(function (f) { return f.required && map[f.key] == null; });
+    if (missing.length) {
+      U.toast('ينقص عمود: ' + missing.map(function (f) { return f.label; }).join('، '));
+      return;
+    }
+    Imp.saveMapping(pending.parsed.header, map);
+    closeModal();
+    applyImport(pending.parsed, map, pending.fileName, 'تم استيراد ملفك.');
+  }
+
+  function applyImport(parsed, map, fileName, msg) {
+    var ds = Imp.toDataset(parsed, map);
+    if (ds.missing.length) {
+      openModal('<div class="modal-head"><div><h3>لا نستطيع حساب التوصيات</h3></div><button class="x-btn" data-close="1">' + I('i-x') + '</button></div>' +
+        '<div class="modal-body"><div class="notice err">' + I('i-alert') + '<div>ينقص عمود ' + esc(ds.missing.join('، ')) + '. حمّل الملف مرة أخرى بعد إضافته.</div></div>' +
+        '<div class="small muted">الأعمدة المطلوبة: ' + esc(Imp.FIELDS.filter(function (f) { return f.required; }).map(function (f) { return f.label; }).join(' · ')) + '</div></div>' +
+        '<div class="modal-foot"><span></span><button class="btn" data-close="1">حسنًا</button></div>');
+      return;
+    }
+    if (!ds.lines.length) {
+      U.toast('لم نجد صفوفًا صالحة (تاريخ أو كمية أو اسم منتج).');
+      return;
+    }
+    applyDataset(ds, fileName, msg);
+  }
+
+  function applyDataset(ds, fileName, msg) {
+    if (!ds || !ds.lines || !ds.lines.length) { U.toast('لم نجد صفوفًا صالحة (تاريخ أو كمية أو اسم منتج).'); return; }
+    var name = storeNameFromFile(fileName);
+    var existing = null;
+    for (var i = 0; i < state.stores.length; i++) if (state.stores[i].name === name) existing = state.stores[i];
+    var id = existing ? existing.id : 's' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
+    state.mode = 'file';
+    state.activeId = id;
+    state.fileName = name;
+    state.dataset = { lines: ds.lines, columns: ds.columns };
+    state.columns = ds.columns;
+    state.lastImport = { name: fileName, rows: ds.lines.length, products: countProducts(ds.lines), at: new Date().toISOString() };
+    state.costs = existing ? (U.storeGet(kCosts(id), {}) || {}) : {};
+    U.storeSet(kCosts(id), state.costs);
+    if (!existing) {
+      state.stores = state.stores.concat([{ id: id, name: name, importedAt: state.lastImport.at, rows: ds.lines.length, products: state.lastImport.products }]);
+    }
+    saveIndex();
+    recompute();
+    persistData();
+    render();
+    U.toast(msg + ' ' + ds.lines.length + ' سطرًا، ' + report.products.length + ' منتجًا.');
+  }
+
+  function countProducts(lines) {
+    var s = {};
+    lines.forEach(function (l) { s[l.product] = 1; });
+    return Object.keys(s).length;
+  }
+
+  /* ---------- إدخال بيانات التكلفة ---------- */
+  function openCosts() {
+    var products = report.products.slice().sort(function (a, b) { return b.revenue - a.revenue; });
+    var rows = products.map(function (p) {
+      var unit = p.qty ? p.revenue / p.qty : null;
+      return '<tr><td>' + esc(p.name) + '</td>' +
+        '<td class="num">' + U.fmtInt(p.qty) + '</td>' +
+        '<td class="num">' + (unit ? U.fmtInt(unit) : '—') + '</td>' +
+        '<td><input class="input num-in" style="padding:5px 8px;font-size:12px" type="number" min="0" step="1" data-cost="' + esc(p.key) + '" value="' + (p.cost != null ? Math.round(p.cost) : '') + '" placeholder="—"></td></tr>';
+    }).join('');
+    openModal('<div class="modal-head"><div><h3>إدخال بيانات التكلفة</h3>' +
+      '<div class="sub">سعر تكلفة القطعة الواحدة. يُستخدم لحساب صافي الربح فقط.</div></div>' +
+      '<button class="x-btn" data-close="1">' + I('i-x') + '</button></div>' +
+      '<div class="modal-body">' +
+      '<div class="notice">' + I('i-info') + '<div>يمكنك أيضًا إضافة عمود «سعر التكلفة» في ملف Excel واستيراده مرة واحدة.</div></div>' +
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>المنتج</th><th class="num">القطع المبيعة</th><th class="num">سعر البيع</th><th>سعر التكلفة (EGP)</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div style="display:flex;gap:8px;align-items:flex-end;margin-top:12px;flex-wrap:wrap">' +
+      '<div class="field" style="margin:0;width:190px"><label>املأ الفارغ بنسبة من سعر البيع</label>' +
+      '<input class="input num-in" id="bulk-margin" type="number" min="10" max="95" value="65" placeholder="65"><span class="hint">65 = التكلفة 65% من سعر البيع</span></div>' +
+      '<button class="btn" data-action="fill-margin">تعبئة الفارغ</button></div>' +
+      '</div>' +
+      '<div class="modal-foot"><span class="small muted">تُحفظ في متصفحك فقط.</span>' +
+      '<div class="btn-row"><button class="btn" data-close="1">إلغاء</button>' +
+      '<button class="btn primary" data-action="save-costs">' + I('i-check') + ' حفظ</button></div></div>');
+  }
+
+  function saveCosts() {
+    var costs = Object.assign({}, state.costs);
+    document.querySelectorAll('[data-cost]').forEach(function (inp) {
+      var key = inp.dataset.cost;
+      var v = parseFloat(inp.value);
+      if (isFinite(v) && v >= 0 && inp.value !== '') costs[key] = v;
+      else delete costs[key];
+    });
+    state.costs = costs;
+    if (state.mode === 'file' && state.activeId) U.storeSet(kCosts(state.activeId), costs);
+    recompute();
+    closeModal();
+    render();
+    U.toast(report.kpis.profit != null ? 'تم حساب صافي الربح: EGP ' + U.fmtInt(report.kpis.profit) : 'لم تُدخل أي تكلفة بعد.');
+  }
+
+  function fillMargin() {
+    var pct = parseFloat((document.getElementById('bulk-margin') || {}).value);
+    if (!isFinite(pct)) return;
+    document.querySelectorAll('[data-cost]').forEach(function (inp) {
+      if (inp.value !== '') return;
+      var key = inp.dataset.cost;
+      var p = report.products.filter(function (x) { return x.key === key; })[0];
+      if (!p || !p.qty) return;
+      var unit = p.revenue / p.qty;
+      inp.value = Math.max(1, Math.round(unit * (pct / 100)));
+    });
+  }
+
+  /* ---------- التصدير ---------- */
+  function downloadCSV(name, rows) {
+    var csv = '\uFEFF' + rows.map(function (r) {
+      return r.map(function (c) {
+        var s = c == null ? '' : String(c);
+        return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      }).join(',');
+    }).join('\r\n');
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 400);
+    U.toast('تم تنزيل ' + name);
+  }
+
+  function exportInventory() {
+    var W = (report.meta && report.meta.windowDays) || 30;
+    var rows = [['المنتج', 'الفئة', 'المخزون', 'المبيع في الفترة', 'معدل البيع اليومي (آخر ' + W + ' يوم)', 'التغطية بالأيام (آخر ' + W + ' يوم)', 'مهلة التوريد', 'أيام الأمان', 'الكمية المقترحة', 'الحالة']];
+    report.products.forEach(function (p) {
+      rows.push([p.name, p.category || '', p.stock, p.qty, p.v.toFixed(2),
+        p.coverage == null ? '' : p.coverage.toFixed(2), p.leadDays == null ? '' : p.leadDays,
+        report.meta.settings.safetyDays, p.suggested == null ? '' : p.suggested, p.status || '']);
+    });
+    downloadCSV('lucera-inventory.csv', rows);
+  }
+  function exportRecs() {
+    var rows = [['القاعدة', 'كود الـSKU', 'المنتج', 'المقاس/اللون', 'الكمية المقترحة', 'النص']];
+    [[1, report.recs.rule1], [2, report.recs.rule2], [3, report.recs.rule3]].forEach(function (g) {
+      g[1].forEach(function (p) {
+        rows.push([g[0], p.code || '', p.name, p.variant || '', p.rec.quantity == null ? '' : p.rec.quantity,
+          p.rec.rule === 1 ? p.rec.quantityText : p.rec.coverageText]);
+      });
+    });
+    downloadCSV('lucera-recommendations.csv', rows);
+  }
+  function exportSales() {
+    var rows = [['التاريخ', 'الإيراد']];
+    report.daily.forEach(function (d) { rows.push([d.date, d.revenue]); });
+    downloadCSV('lucera-daily-sales.csv', rows);
+  }
+
+  /* ---------- الأحداث ---------- */
+  function bind() {
+    document.addEventListener('click', function (e) {
+      if (state.menuOpen && !e.target.closest('#store-menu') && !e.target.closest('#store-pill')) {
+        state.menuOpen = false;
+        renderStoreUI();
+      }
+      var act0 = e.target.closest('[data-action]');
+      if (!act0) {
+        var t = e.target.closest('[data-close]');
+        if (t && (t.dataset.close === '1')) { closeModal(); return; }
+      }
+      var nav = e.target.closest('.nav-item[data-route]');
+      if (nav) { go(nav.dataset.route); return; }
+      var act = e.target.closest('[data-action]');
+      if (act) {
+        var a = act.dataset.action;
+        if (a === 'pick-file') { pickFile(); return; }
+        if (a === 'toggle-stores') { e.stopPropagation(); state.menuOpen = !state.menuOpen; renderStoreUI(); return; }
+        if (a === 'switch-store') { e.stopPropagation(); setActiveStore(act.dataset.arg); return; }
+        if (a === 'delete-store') { e.stopPropagation(); confirmTwice(act, function () { deleteStore(act.dataset.arg); }); return; }
+        if (a === 'confirm-map') { confirmMapping(); return; }
+        if (a === 'costs') { e.stopPropagation(); openCosts(); return; }
+        if (a === 'save-costs') { saveCosts(); return; }
+        if (a === 'fill-margin') { fillMargin(); return; }
+        if (a === 'reset-settings') {
+          state.settings = Object.assign({}, Engine.DEFAULTS);
+          U.storeSet(K_SETTINGS, state.settings);
+          recompute(); render(); U.toast('تمت استعادة القيم الافتراضية.'); return;
+        }
+        if (a === 'reset-data') {
+          confirmTwice(act, function () {
+            state.stores.forEach(function (st) { U.storeDel(kData(st.id)); U.storeDel(kCosts(st.id)); });
+            state.stores = [];
+            state.activeId = null;
+            state.costs = {};
+            U.storeDel(K_STORES); U.storeDel(K_DATA_OLD); U.storeDel(K_COSTS_OLD);
+            useDemo(); saveIndex(); recompute(); render();
+            U.toast('حُذفت بيانات متاجرك — عدنا إلى البيانات التجريبية.');
+          });
+          return;
+        }
+        if (a === 'export-inventory') { exportInventory(); return; }
+        if (a === 'export-recs') { exportRecs(); return; }
+        if (a === 'export-sales') { exportSales(); return; }
+        if (a === 'print') { window.print(); return; }
+      }
+      var r = e.target.closest('[data-route]');
+      if (r) {
+        var name = r.dataset.route, arg = r.dataset.arg || null;
+        if (name === 'rec' && arg) { go('product', arg); return; }
+        go(name, arg);
+      }
+    });
+
+    document.addEventListener('change', function (e) {
+      if (e.target && e.target.id === 'file-input') {
+        var f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (f) onFile(f);
+      }
+    });
+
+    document.addEventListener('submit', function (e) {
+      if (e.target && e.target.id === 'settings-form') {
+        e.preventDefault();
+        var next = {};
+        ['safetyDays', 'slowCoverageDays', 'topPercent', 'topFloor', 'roundStep', 'defaultLeadDays'].forEach(function (k) {
+          var inp = document.getElementById('f-' + k);
+          if (!inp) return;
+          if (inp.value === '') { next[k] = k === 'defaultLeadDays' ? null : Engine.DEFAULTS[k]; return; }
+          var v = parseFloat(inp.value);
+          if (!isFinite(v)) { next[k] = Engine.DEFAULTS[k]; return; }
+          if (k === 'topPercent') v = Math.min(100, Math.max(1, v));
+          if (k === 'topFloor') v = Math.max(1, v);
+          if (k === 'roundStep') v = Math.max(1, v);
+          if (k === 'safetyDays') v = Math.max(0, v);
+          if (k === 'slowCoverageDays') v = Math.max(30, v);
+          next[k] = v;
+        });
+        state.settings = Object.assign({}, Engine.DEFAULTS, next);
+        U.storeSet(K_SETTINGS, state.settings);
+        recompute(); render();
+        U.toast('تم حفظ الإعدادات وإعادة حساب التوصيات.');
+      }
+    });
+
+    /* السحب والإفلات */
+    document.addEventListener('dragover', function (e) {
+      if (e.target.closest('.drop')) { e.preventDefault(); }
+    });
+    document.addEventListener('drop', function (e) {
+      var drop = e.target.closest('.drop');
+      if (!drop) return;
+      e.preventDefault();
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) onFile(f);
+    });
+
+    window.addEventListener('hashchange', render);
+
+    /* لوحة المفاتيح: بطاقة قابلة للفتح */
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeModal();
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('kpi') && e.target.dataset.route) {
+        e.preventDefault();
+        go(e.target.dataset.route);
+      }
+    });
+  }
+
+  function init() {
+    loadState();
+    recompute();
+    bind();
+    render();
+    if (!U.lsOk) {
+      setTimeout(function () { U.toast('المتصفح يمنع التخزين المحلي — التغييرات لن تُحفظ بعد الإغلاق.'); }, 900);
+    }
+  }
+
+  NS.App = { init: init, state: state, getReport: function () { return report; }, go: go, recompute: recompute, render: render };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })(typeof window !== 'undefined' ? window : globalThis);
