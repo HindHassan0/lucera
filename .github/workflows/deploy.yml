@@ -25,7 +25,19 @@ jobs:
       - name: Unpack the site
         run: |
           mkdir -p site
-          unzip -o "$(ls -1 *.zip | head -1)" -d site
+          for z in $(ls -1 *.zip | sort); do
+            echo "unpacking $z"
+            unzip -o -q "$z" -d site
+          done
+      - name: Overlay the changed files from payload.txt
+        run: |
+          mkdir -p site/app/js
+          awk '/^=== FILE: /{f=substr($0,12); sub(/ ===$/,"",f); next} f!=""{print > ("site/" f)}' payload.txt
+          echo "--- overlaid files:"
+          ls -l site/index.html site/app/styles.css site/app/js/app.js site/app/js/ui.js
+          echo "--- store switcher markers in the built site:"
+          grep -c 'store-menu' site/index.html || true
+          grep -c 'toggle-stores' site/app/js/app.js || true
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
