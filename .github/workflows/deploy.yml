@@ -25,7 +25,7 @@ jobs:
       - name: Unpack the site
         run: |
           mkdir -p site
-          unzip -o lucera-drop.zip -d site
+          unzip -o "$(ls -1 *.zip | head -1)" -d site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
