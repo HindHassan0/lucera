@@ -36,7 +36,7 @@ jobs:
           if [ -f wb.b64 ]; then base64 -d wb.b64 > site/assets/LUCERA-store-workbook.xlsx; fi
           echo "--- overlaid files:"
           ls -l site/index.html site/app/js/engine.js site/app/js/import.js site/app/js/ui.js site/assets/LUCERA-store-workbook.xlsx
-          echo "--- checks (expect 1 1 1 1):"
+          echo "--- checks (expect 1 1 2 1):"
           grep -c 'sku-level' site/app/js/engine.js || true
           grep -c 'periodEndSource' site/app/js/engine.js || true
           grep -c 'reserved: m.reserved' site/app/js/import.js || true
